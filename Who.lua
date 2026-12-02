@@ -59,15 +59,41 @@ function Who.Find(name)
     end
 end
 
--- Sends the /who (only from a click). True when the game took it.
+-- Sends the /who (only from a click). True when the game took it. An exact name (WHO_TAG_EXACT, as the game's own
+-- name-click /who), so a short name can't be lost among longer ones; the answer goes to the who list rather than
+-- chat (SetWhoToUi) until Who.Done, so WHO_LIST_UPDATE always comes and nothing is printed.
+local toUi = false
 function Who.Send(name)
-    local base = type(name) == "string" and not issecret(name) and name:match("^[^-]+")
+    local base = type(name) == "string" and not issecret(name) and name:match("^[^%- ]+")
     if not base or base == "" then return false end
-    local filter = 'n-"' .. base .. '"'
+    local filter = WHO_TAG_EXACT and (WHO_TAG_EXACT .. base) or ('n-"' .. base .. '"')
+    if C_FriendList and C_FriendList.SetWhoToUi then
+        pcall(C_FriendList.SetWhoToUi, true)
+        toUi = true
+    end
     if C_FriendList and C_FriendList.SendWho then
         return (pcall(C_FriendList.SendWho, filter))
     elseif SendWho then
         return (pcall(SendWho, filter))
     end
     return false
+end
+
+-- The answer came (or didn't): /who answers go back to chat, unless a who list window is open (it wants them).
+function Who.Done()
+    if not toUi then return end
+    toUi = false
+    local open = (_G.WhoFrame and _G.WhoFrame:IsShown()) or (_G.LFGWhoListFrame and _G.LFGWhoListFrame:IsShown())
+    if not open then pcall(C_FriendList.SetWhoToUi, false) end
+end
+
+-- Level, zone and class without a /who, for a friend or guild member (FrogInvite.Finder.Known), merged into `info`.
+function Who.FromKnown(name, info)
+    local known = ns.Finder.Known(name)
+    if not known then return info end
+    info = info or {}
+    for key, value in pairs(known) do
+        if value ~= nil and value ~= "" then info[key] = value end
+    end
+    return info
 end

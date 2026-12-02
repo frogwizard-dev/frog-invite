@@ -177,12 +177,25 @@ function Panel:Build()
     frame.whoButton = FlatButton(frame)
     frame.whoButton:SetScript("OnClick", function() ns.AskWho() end)
 
-    -- Goes with the invite popup.
+    -- Goes with the invite popup: gone when it goes. Not found when the panel opened (it can come a moment late), it's
+    -- looked for again; never found, the panel closes once an invite would have timed out (declining sends no event).
     frame:SetScript("OnUpdate", function(self, elapsed)
         self.since = (self.since or 0) + elapsed
         if self.since < 0.2 then return end
+        self.age = (self.age or 0) + self.since
         self.since = 0
+        if self.test then return end
         local dialog = self.dialog
+        if not dialog then
+            local found = self.inviter and Panel.FindPopup(self.inviter)
+            if found then
+                self.dialog = found
+                Panel.Place(self, found)
+                dialog = found
+            elseif self.age > (StaticPopupTimeoutSec or 60) then
+                return Panel:Hide()
+            end
+        end
         if dialog and not (dialog:IsShown() and (dialog.which == nil or dialog.which == "PARTY_INVITE")) then
             Panel:Hide()
         end
@@ -341,6 +354,8 @@ local function FindPopup(inviter)
     end
 end
 
+Panel.FindPopup = FindPopup
+
 -- The banner's art: the dungeon's own picture where there is one, else the category's.
 local function SetBannerArt(texture, entry)
     texture:SetTexCoord(0, 1, 0, 1)
@@ -357,13 +372,29 @@ local function SetBannerArt(texture, entry)
         end
     end
     local category = entry and Finder.CategoryOf(entry)
-    local atlas = category and ((LFGLISTING_CATEGORY_TEXTURES and LFGLISTING_CATEGORY_TEXTURES[category]) or ART[category])
+    local blizzard = LFGLISTING_CATEGORY_TEXTURES
+    local atlas = category and ((blizzard and blizzard[category]) or ART[category])
     SetAtlas(texture, atlas or ART_DEFAULT)
     texture:SetAlpha(0.6)
 end
 
 -- view: { inviter, entry, live, status, button (its label, or nil to hide it), busy,
 --   who ({ level, race, className, class, guild, area }), whoNote, whoButton, whoBusy }
+local RELATION = { friend = "  |cff7fd07f(friend)|r", guild = "  |cff7fd07f(guild)|r", ignored = "  |cffff6060(ignored)|r" }
+
+-- Beside the invite popup, on whichever side has room: Blizzard stacks further popups (a summon, a ready check)
+-- straight under it, so the panel must never sit there.
+function Panel.Place(frame, dialog)
+    frame:ClearAllPoints()
+    local right = dialog:GetRight()
+    local room = right and (UIParent:GetRight() - right * dialog:GetEffectiveScale() / UIParent:GetEffectiveScale())
+    if not room or room >= frame:GetWidth() * frame:GetEffectiveScale() / UIParent:GetEffectiveScale() + 12 then
+        frame:SetPoint("TOPLEFT", dialog, "TOPRIGHT", 6, 0)
+    else
+        frame:SetPoint("TOPRIGHT", dialog, "TOPLEFT", -6, 0)
+    end
+end
+
 function Panel:Show(view)
     if not self.frame then self:Build() end
     local frame = self.frame
@@ -374,11 +405,13 @@ function Panel:Show(view)
     -- The banner: the category's art, what it's listed for, who invited you, the group type.
     SetBannerArt(frame.banner.art, entry)
     local names = entry and Finder.ActivityNames(entry) or {}
+    -- What they are to you, after their name.
+    local relation = RELATION[view.relation or ""] or ""
     if entry then
         frame.banner.title:SetText(names[1] or "Group")
-        frame.banner.sub:SetText(("Invited by |c%s%s|r"):format(hex, name))
+        frame.banner.sub:SetText(("Invited by |c%s%s|r%s"):format(hex, name, relation))
     else
-        frame.banner.title:SetText(("|c%s%s|r"):format(hex, name))
+        frame.banner.title:SetText(("|c%s%s|r%s"):format(hex, name, relation))
         local line = WhoLine(view.who)
         frame.banner.sub:SetText(line and (line .. " |cff999999invited you|r") or "invited you to a group")
     end
@@ -420,8 +453,25 @@ function Panel:Show(view)
         if entry.autoAccept then details[#details + 1] = "auto accept" end
         if entry.newPlayerFriendly then details[#details + 1] = "|cff7fd07fnew players welcome|r" end
         if entry.delisted then details[#details + 1] = "|cffff6060delisted|r" end
+        -- Whether it suits you: its suggested levels against yours, the roles it still wants, friends already in it.
+        local low, high = Finder.LevelRange(entry)
+        if low then
+            local mine = UnitLevel("player")
+            local fits = mine >= low - 2 and (not high or mine <= high + 2)
+            details[#details + 1] = ("%slevel %d%s|r (you're %d)"):format(fits and "|cff7fd07f" or "|cffff6060", low,
+                high and high ~= low and ("-" .. high) or "", mine)
+        end
+        local roles = Finder.OpenRoles(entry)
+        if roles and #roles > 0 then details[#details + 1] = "wants " .. table.concat(roles, ", ") end
+        if (entry.friends or 0) > 0 then
+            local friends = entry.friends == 1 and "friend" or "friends"
+            details[#details + 1] = ("|cff7fd07f%d %s in it|r"):format(entry.friends, friends)
+        end
+        if (entry.guildMates or 0) > 0 then
+            details[#details + 1] = ("|cff7fd07f%d from your guild|r"):format(entry.guildMates)
+        end
         frame.meta:SetText(table.concat(details, DOT))
-        frame.meta:SetWordWrap(false)
+        frame.meta:SetWordWrap(true)
         PutText(frame.meta)
         if #names > 1 then
             frame.also:SetText("Also: " .. table.concat(names, ", ", 2))
@@ -429,9 +479,12 @@ function Panel:Show(view)
         else
             frame.also:Hide()
         end
-        -- The comment, with a gold bar beside it.
-        if entry.comment and entry.comment ~= "" then
-            pcall(frame.comment.SetText, frame.comment, entry.comment)
+        -- The comment, with a gold bar beside it. While chat is restricted the game hands it over as a secret: shown
+        -- all the same (SetText takes secrets), only never tested for being empty.
+        local comment = entry.comment
+        if comment == nil and FrogLib.issecret(entry.commentRaw) then comment = entry.commentRaw end
+        if comment ~= nil and (FrogLib.issecret(comment) or comment ~= "") then
+            pcall(frame.comment.SetText, frame.comment, comment)
             local top = y
             PutText(frame.comment, 8, 8)
             frame.quote:ClearAllPoints()
@@ -504,15 +557,16 @@ function Panel:Show(view)
     PutButton(frame.whoButton, view.whoButton, view.whoBusy)
     frame:SetHeight(-y + 2)
 
-    -- Under the invite popup when there is one, else near the top of the screen.
+    -- Beside the invite popup when there is one, else near the top of the screen.
     frame:SetScale(ns.db and ns.db.scale or 1)
     local dialog
     if not view.test then dialog = (frame.dialog and frame.dialog:IsShown()) and frame.dialog or FindPopup(name) end
-    frame.dialog = dialog
-    frame:ClearAllPoints()
+    if not frame:IsShown() then frame.age = 0 end
+    frame.dialog, frame.test, frame.inviter = dialog, view.test, name
     if dialog then
-        frame:SetPoint("TOP", dialog, "BOTTOM", 0, -6)
+        Panel.Place(frame, dialog)
     else
+        frame:ClearAllPoints()
         frame:SetPoint("TOP", UIParent, "TOP", 0, -220)
     end
     frame:Show()

@@ -1,5 +1,18 @@
 # FrogInvite
 
+## 0.2.0
+
+- **Who they are to you.** The panel says when the inviter is a friend, in your guild or on your ignore list, and for friends and guild members it shows their level and zone straight away, with no /who to ask.
+- **Whether the group suits you.** Its suggested levels next to yours (green when they fit), the roles it still wants, and how many of your friends and guild members are already in it.
+- **Out of the way of other popups.** The panel sits beside the invite instead of under it, where the game puts the next popup (a summon, a ready check), so those are never covered.
+- **Closes with the invite.** It closes once the invite goes, even when it couldn't find the invite at first (declining sends no event); it keeps looking for it while it's open.
+- **The comment always shows.** While chat is restricted the game hides a listing's comment from addons; it's shown anyway now instead of disappearing.
+- **Searches stay apart.** Results from the group finder's own searches (its Refresh button) no longer count as the panel's, and after a panel search the status line says your Looking For Group window now shows that category.
+- **/who finds the right person.** It asks for the exact name, as the game's own name-click does, so a short name isn't lost among longer ones, and the answer no longer prints into chat.
+- **Lighter.** It no longer reads every system chat line, redraws only when the inviter's own listing changes, and reads the guild roster once per panel rather than once per member.
+
+- **The leader's zone in the group finder.** Each listing in the Looking For Group window shows where its leader is, after what it's listed for ("Hall of Thanes   Arathi Highlands"), so you can pick a group that's close by. The game gives the zone for the leader only, not the other members. `/finvite zones` turns it off and on.
+
 ## 0.1.3
 
 - No errors from group finder results the game keeps secret while chat is restricted.

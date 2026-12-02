@@ -14,16 +14,18 @@ local KEEP = 30 * 60 -- how long a group seen in the results is remembered (seco
 local seen = {} -- [name key] = entry, for every member of every group seen
 local current = {} -- [search result ID] = true, for the results the game holds now
 
--- A name as a key: lowercased, without its realm; nil when it's hidden or missing.
+-- A name as a key: lowercased, without its realm or a Forever surname (after a space); nil when it's hidden or
+-- missing.
 function Finder.Key(name)
     if type(name) ~= "string" or issecret(name) or name == "" then return nil end
-    return (name:match("^[^-]+") or name):lower()
+    return (name:match("^[^%- ]+") or name):lower()
 end
 
 -- A table the game hands over can itself be secret (while chat is restricted): type() still says "table", and
 -- indexing one throws, so it's checked first.
-local function Readable(t)
-    return type(t) == "table" and not issecret(t) and (not canaccesstable or canaccesstable(t)) and true or false
+local function Readable(value)
+    if type(value) ~= "table" or issecret(value) then return false end
+    return not canaccesstable or canaccesstable(value) == true
 end
 
 local function Roles(roles)
@@ -47,7 +49,10 @@ local function Read(id)
     local entry = {
         id = id,
         leader = Safe(info.leaderName),
-        comment = Safe(info.comment), -- a protected string: shown, never read
+        comment = Safe(info.comment),
+        commentRaw = info.comment, -- may be secret while chat is restricted: only ever handed to SetText
+        friends = (Safe(info.numCharFriends) or 0) + (Safe(info.numBNetFriends) or 0),
+        guildMates = Safe(info.numGuildMates) or 0,
         numMembers = Safe(info.numMembers) or 0,
         age = Safe(info.age),
         delisted = Safe(info.isDelisted),
@@ -180,7 +185,8 @@ function Finder.Art(entry)
     if not activity then return nil end
     local tries = {}
     local mapID = Safe(activity.mapID)
-    if mapID and mapID > 0 and C_EncounterJournal and C_EncounterJournal.GetInstanceForGameMap and EJ_GetInstanceInfo then
+    local journalAPI = C_EncounterJournal and C_EncounterJournal.GetInstanceForGameMap and EJ_GetInstanceInfo
+    if mapID and mapID > 0 and journalAPI then
         local ok, journal = pcall(C_EncounterJournal.GetInstanceForGameMap, mapID)
         if ok and journal then
             local fine, _, _, background, _, lore = pcall(EJ_GetInstanceInfo, journal)
@@ -197,26 +203,109 @@ function Finder.Art(entry)
     return tries
 end
 
+-- The online guild roster by name key: { level, zone, class, className }, read once a second at most (a panel asks
+-- for each member row).
+local roster, rosterAt = {}, nil
+local function Roster()
+    local now = GetTime()
+    if rosterAt and now - rosterAt < 1 then return roster end
+    rosterAt = now
+    wipe(roster)
+    if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+        for i = 1, GetNumGuildMembers() do
+            local memberName, _, _, level, className, zone, _, _, online, _, class = GetGuildRosterInfo(i)
+            local key = Safe(online) and Finder.Key(memberName)
+            if key then
+                roster[key] = { level = Safe(level), zone = Safe(zone), className = Safe(className), class = Safe(class) }
+            end
+        end
+    end
+    return roster
+end
+
+-- A friend's info (online ones), or nil.
+local function Friend(name)
+    if not (C_FriendList and C_FriendList.GetFriendInfo) then return nil end
+    local ok, info = pcall(C_FriendList.GetFriendInfo, name)
+    if ok and Readable(info) and Safe(info.connected) then return info end
+end
+
 -- Where a player is, for those the game will say: a friend's or a guild member's zone.
 function Finder.KnownZone(name)
     local key = Finder.Key(name)
     if not key then return nil end
-    if C_FriendList and C_FriendList.GetFriendInfo then
-        local ok, info = pcall(C_FriendList.GetFriendInfo, name)
-        if ok and type(info) == "table" and Safe(info.connected) then
-            local area = Safe(info.area)
-            if area and area ~= "" then return area end
-        end
+    local friend = Friend(name)
+    local area = friend and Safe(friend.area)
+    if area and area ~= "" then return area end
+    local member = Roster()[key]
+    if member and member.zone and member.zone ~= "" then return member.zone end
+end
+
+-- Level, zone and class for a friend or guild member, without a /who: { level, area, className, class }, or nil.
+function Finder.Known(name)
+    local key = Finder.Key(name)
+    if not key then return nil end
+    local friend = Friend(name)
+    if friend then
+        return { level = Safe(friend.level), area = Safe(friend.area), className = Safe(friend.className) }
     end
-    if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
-        for i = 1, GetNumGuildMembers() do
-            local memberName, _, _, _, _, zone, _, _, online = GetGuildRosterInfo(i)
-            if online and Finder.Key(memberName) == key then
-                zone = Safe(zone)
-                if zone and zone ~= "" then return zone end
-            end
-        end
+    local member = Roster()[key]
+    if member then
+        return { level = member.level, area = member.zone, className = member.className, class = member.class }
     end
+end
+
+-- What the inviter is to you: "friend", "guild" or "ignored", or nil.
+function Finder.Relation(name, guid)
+    if type(guid) == "string" and not issecret(guid) and C_FriendList then
+        if C_FriendList.IsIgnoredByGuid and Safe(C_FriendList.IsIgnoredByGuid(guid)) then return "ignored" end
+        if C_FriendList.IsFriend and Safe(C_FriendList.IsFriend(guid)) then return "friend" end
+        if IsGuildMember and Safe(IsGuildMember(guid)) then return "guild" end
+    end
+    local key = Finder.Key(name)
+    if key and Friend(name) then return "friend" end
+    if key and Roster()[key] then return "guild" end
+end
+
+-- The level range its activity suggests (the first one's): min, max, or nil.
+function Finder.LevelRange(entry)
+    local activity = FirstActivity(entry)
+    if not activity then return nil end
+    local low, high = Safe(activity.minLevelSuggestion), Safe(activity.maxLevelSuggestion)
+    if type(low) == "number" and low > 0 then return low, (type(high) == "number" and high >= low) and high or nil end
+end
+
+-- The roles a listing still wants ({ "tank", ... }), from the game's member counts, or nil.
+function Finder.OpenRoles(entry)
+    if not (C_LFGList.GetSearchResultMemberCounts and current[entry.id]) then return nil end
+    local ok, counts = pcall(C_LFGList.GetSearchResultMemberCounts, entry.id)
+    if not ok or not Readable(counts) then return nil end
+    local open = {}
+    for _, role in ipairs({ "TANK", "HEALER", "DAMAGER" }) do
+        local left = Safe(counts[role .. "_REMAINING"])
+        if type(left) == "number" and left > 0 then open[#open + 1] = role == "DAMAGER" and "damage" or role:lower() end
+    end
+    return open
+end
+
+-- The category the game's current results are for (their first's), or nil when there are none.
+function Finder.ResultsCategory()
+    local ok, _, results = pcall(C_LFGList.GetSearchResults)
+    if not ok or type(results) ~= "table" then return nil end
+    local id = Safe(results[1])
+    local fine, info = id and pcall(C_LFGList.GetSearchResultInfo, id)
+    if not fine or not Readable(info) or not Readable(info.activityIDs) then return nil end
+    local activity = Activity(Safe(info.activityIDs[1]) or 0)
+    return activity and Safe(activity.categoryID)
+end
+
+-- The zone a listing's leader is in, as the game gives it for the leader alone (the members' it
+-- leaves out), or nil.
+function Finder.LeaderZone(id)
+    local ok, info = pcall(C_LFGList.GetSearchResultLeaderInfo, id)
+    if not ok or not Readable(info) then return nil end
+    local area = Safe(info.areaName)
+    if type(area) == "string" and area ~= "" then return area end
 end
 
 -- How many players its activity takes (the first one's), or nil.
