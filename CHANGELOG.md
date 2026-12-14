@@ -1,5 +1,19 @@
 # FrogInvite
 
+## 0.3.0
+
+The group finder only lists groups on your own layer, so an invite from someone on another layer never matched their listing. Nothing can search another layer, so FrogInvite now looks other ways:
+
+- **Says when they're on another layer.** The invite tells the game when the inviter is on another layer, and the panel says so. The search button goes, as no search can find them, and the Who button (a /who reaches every layer) is what's left.
+- **Their FrogInvite answers.** When the listing isn't in your results, FrogInvite quietly asks the inviter's own FrogInvite, which sends back what their group's listed for and who's in it (and its comment, where the game lets addons read it). A hidden addon whisper works from any layer. It only helps when they have FrogInvite too: anyone without it never sees the question. Your FrogInvite answers in turn when another player's asks: your group's listing and members, your zone if you lead the group, or that you aren't listed. Nothing more than the group finder and /who already show, and never to players on your ignore list.
+- **Quick Join for friends and guild.** The game shares your friends' and guild members' groups through Quick Join on any layer, and the panel reads their listing from there (if Quick Join is on in this game).
+- **What they said in chat.** Chat channels (LookingForGroup, General, Trade, World) reach every layer, and leaders often post there what the group's for. While you're not in a group, FrogInvite keeps each player's last channel line for up to 15 minutes (400 players at most), and when there's no listing the panel shows the inviter's ("Trade, 2m ago: LF1M tank Deadmines").
+- **The right player.** Forever names have a surname, and two players can share a first name. The Who button now asks for the whole name, and answers and chat lines from a namesake are never taken for the inviter's.
+- `/finvite <name> layer` shows the panel as if that player had invited you from another layer.
+- **Hidden comments fit.** A listing comment the game hides from addons while chat is restricted still shows, now in three lines of room, without upsetting the panel's layout.
+- **Another /who doesn't count.** If a different /who answers while the panel waits on its own, the panel keeps waiting instead of saying the inviter wasn't found.
+- **Lighter.** The panel looks for the invite popup during its first 5 seconds only (not every fifth of a second for a minute), and group finder updates are read only while an invite is open.
+
 ## 0.2.0
 
 - **Who they are to you.** The panel says when the inviter is a friend, in your guild or on your ignore list, and for friends and guild members it shows their level and zone straight away, with no /who to ask.

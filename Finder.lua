@@ -3,7 +3,10 @@ local _, ns = ...
 -- The group finder side: reading listings out of the search results, remembering every group seen
 -- (by each member's name, so an invite from any of them matches) and running searches. Forever's
 -- finder is the vanilla-style one (leader, members, activities, comment; one category a search),
--- and anything the game may hide is read safely: left out, never compared.
+-- and anything the game may hide is read safely: left out, never compared. A search only lists
+-- groups on your own layer; Quick Join (friends' and guild members' groups) and the inviter's own
+-- FrogInvite (Comm.lua) reach the others. Their entries say so in `source` and belong to the one
+-- player they were found for (`owner`): kept under that name only, never under the names they list.
 
 local Finder = {}
 ns.Finder = Finder
@@ -13,12 +16,59 @@ local KEEP = 30 * 60 -- how long a group seen in the results is remembered (seco
 
 local seen = {} -- [name key] = entry, for every member of every group seen
 local current = {} -- [search result ID] = true, for the results the game holds now
+local social = {} -- [search result ID] = true, for listings the game has given through Quick Join
+
+-- Whether the game holds a listing now, so it can be read afresh (a Quick Join one only while the game still has
+-- it, as Blizzard's Quick Join list checks).
+local function Live(id)
+    if id == nil then return false end
+    if current[id] then return true end
+    return social[id] == true and C_LFGList.HasSearchResultInfo ~= nil
+        and Safe(C_LFGList.HasSearchResultInfo(id)) == true
+end
+
+-- Where a listing the game holds came from: nil for your search results, "quickjoin" for Quick Join.
+local function SourceOf(id)
+    if current[id] then return nil end
+    return social[id] and "quickjoin" or nil
+end
 
 -- A name as a key: lowercased, without its realm or a Forever surname (after a space); nil when it's hidden or
 -- missing.
 function Finder.Key(name)
     if type(name) ~= "string" or issecret(name) or name == "" then return nil end
     return (name:match("^[^%- ]+") or name):lower()
+end
+
+-- A name's two parts, lowercased: the first name, and what follows it (on Forever the surname, which stands where a
+-- realm does elsewhere: "First Surname" or "First-Surname"), or nil.
+local function Parts(name)
+    if type(name) ~= "string" or issecret(name) then return nil end
+    local first, second = name:match("^([^%- ]+)[%- ]+([^%- ]+)")
+    if first then return first:lower(), second:lower() end
+    first = name:match("^[^%- ]+")
+    return first and first:lower(), nil
+end
+
+-- Whether two names can be the same player: the same first name, and the same surname (or realm) where both have
+-- one. Keys hold the first name only, so namesakes share one; this tells them apart.
+function Finder.Same(a, b)
+    local firstA, secondA = Parts(a)
+    local firstB, secondB = Parts(b)
+    return firstA ~= nil and firstA == firstB and (secondA == nil or secondB == nil or secondA == secondB)
+end
+
+-- A name as a whisper or exact /who wants it: the whole name, a Forever surname joined on as a realm is
+-- ("First-Surname", as Blizzard's own exact /who writes it), or nil.
+function Finder.Target(name)
+    if type(name) ~= "string" or issecret(name) or name == "" then return nil end
+    if not name:find(" ", 1, true) then return name end
+    local replace = C_NameUtil and C_NameUtil.ReplaceSurnameSeparatorWithLinkSeparator
+    if replace then
+        local ok, target = pcall(replace, name)
+        if ok and type(target) == "string" and not issecret(target) and target ~= "" then return target end
+    end
+    return (name:gsub(" ", "-", 1))
 end
 
 -- A table the game hands over can itself be secret (while chat is restricted): type() still says "table", and
@@ -43,11 +93,12 @@ local function Player(info)
 end
 
 -- One search result as a plain table, or nil when the game won't give it.
-local function Read(id)
+local function Read(id, source)
     local ok, info = pcall(C_LFGList.GetSearchResultInfo, id)
     if not ok or not Readable(info) then return nil end
     local entry = {
         id = id,
+        source = source,
         leader = Safe(info.leaderName),
         comment = Safe(info.comment),
         commentRaw = info.comment, -- may be secret while chat is restricted: only ever handed to SetText
@@ -99,7 +150,7 @@ end
 function Finder.Snapshot()
     wipe(current)
     local ok, _, results = pcall(C_LFGList.GetSearchResults)
-    if ok and type(results) == "table" then
+    if ok and Readable(results) then
         for _, id in ipairs(results) do
             id = Safe(id)
             if id then
@@ -116,12 +167,69 @@ function Finder.Snapshot()
     end
 end
 
--- One result changed (members joined or left, delisted): read again if it's remembered.
+-- Switched off: every group remembered let go (nothing is read or pruned while off).
+function Finder.Forget()
+    wipe(seen)
+    wipe(current)
+    wipe(social)
+end
+
+-- One of your search results changed (members joined or left, delisted): read again.
 function Finder.Updated(id)
     id = Safe(id)
     if not (id and current[id]) then return end
     local entry = Read(id)
     if entry then Remember(entry) end
+end
+
+-- A group learnt of for one player some other way (Quick Join, their FrogInvite): kept under their name only, so
+-- what one player's client sends is never filed under the other names it lists, and never over a search result
+-- the game holds for them now. True when it was kept.
+function Finder.Add(entry, name)
+    local key = Finder.Key(name)
+    if not key then return false end
+    local held, live = Finder.Find(name)
+    if live and held.source == nil then return false end
+    entry.owner = name
+    seen[key] = entry
+    return true
+end
+
+-- Forgets what was learnt for `name` from `source` ("addon": their FrogInvite says they aren't listed now;
+-- "quickjoin": Quick Join no longer has them).
+function Finder.Drop(name, source)
+    local key = Finder.Key(name)
+    local entry = key and seen[key]
+    if entry and entry.source == source and Finder.Same(entry.owner, name) then seen[key] = nil end
+end
+
+-- The listing of the group the player with this GUID is in, through Quick Join (Social Queue), or nil.
+local function QuickJoinEntry(guid)
+    local quickJoin = C_SocialQueue
+    if not (quickJoin and quickJoin.GetGroupForPlayer and quickJoin.GetGroupQueues) then return nil end
+    if type(guid) ~= "string" or issecret(guid) or guid == "" then return nil end
+    local ok, group = pcall(quickJoin.GetGroupForPlayer, guid)
+    if not ok or type(group) ~= "string" or issecret(group) then return nil end
+    local fine, queues = pcall(quickJoin.GetGroupQueues, group)
+    if not fine or not Readable(queues) then return nil end
+    for _, queue in ipairs(queues) do
+        local data = Readable(queue) and Readable(queue.queueData) and queue.queueData
+        local id = data and Safe(data.queueType) == "lfglist" and Safe(data.lfgListID)
+        if type(id) == "number" then
+            social[id] = true
+            local entry = Read(id, "quickjoin")
+            if entry then return entry end
+        end
+    end
+end
+
+-- The group of `name` (with this GUID) through Quick Join: the game shares the groups of your friends, guild
+-- members and community members whatever layer they're on, a listed one with its search result (Blizzard's Quick
+-- Join list reads it the same way). The entry, or nil.
+function Finder.FromQuickJoin(guid, name)
+    local entry = QuickJoinEntry(guid)
+    if entry then Finder.Add(entry, name) else Finder.Drop(name, "quickjoin") end
+    return entry
 end
 
 local function Has(entry, key)
@@ -132,17 +240,24 @@ local function Has(entry, key)
     return false
 end
 
--- The group `name` is in: its entry and whether it's in the game's results now (then it's read
--- afresh), or nil.
+-- The group `name` is in: its entry and whether the game holds it now (then it's read afresh), or nil.
 function Finder.Find(name)
     local key = Finder.Key(name)
     if not key then return nil end
     local entry = seen[key]
     if not entry then return nil end
-    if current[entry.id] then
-        local fresh = Read(entry.id)
-        if fresh and Has(fresh, key) then
-            Remember(fresh)
+    -- One learnt for a player is theirs alone: a namesake's invite doesn't get it.
+    if entry.owner and not Finder.Same(entry.owner, name) then return nil end
+    if Live(entry.id) then
+        local fresh = Read(entry.id, SourceOf(entry.id))
+        -- A Quick Join listing found for this player is theirs even when its member list leaves them out.
+        if fresh and (Has(fresh, key) or (entry.owner and fresh.source)) then
+            if fresh.source then
+                fresh.owner = entry.owner
+                seen[key] = fresh
+            else
+                Remember(fresh)
+            end
             return fresh, true
         end
     end
@@ -155,7 +270,7 @@ end
 
 local function Activity(id)
     local ok, info = pcall(C_LFGList.GetActivityInfoTable, id)
-    if ok and type(info) == "table" then return info end
+    if ok and Readable(info) then return info end
 end
 
 local function FirstActivity(entry)
@@ -167,8 +282,8 @@ function Finder.ActivityNames(entry)
     local names = {}
     for _, id in ipairs(entry.activities) do
         local activity = Activity(id)
-        local name = activity and ((activity.shortName ~= "" and activity.shortName) or activity.fullName)
-        names[#names + 1] = name or ("Activity " .. id)
+        local short, full = activity and Safe(activity.shortName), activity and Safe(activity.fullName)
+        names[#names + 1] = (short ~= "" and short) or full or ("Activity " .. id)
     end
     return names
 end
@@ -277,7 +392,7 @@ end
 
 -- The roles a listing still wants ({ "tank", ... }), from the game's member counts, or nil.
 function Finder.OpenRoles(entry)
-    if not (C_LFGList.GetSearchResultMemberCounts and current[entry.id]) then return nil end
+    if not (C_LFGList.GetSearchResultMemberCounts and Live(entry.id)) then return nil end
     local ok, counts = pcall(C_LFGList.GetSearchResultMemberCounts, entry.id)
     if not ok or not Readable(counts) then return nil end
     local open = {}
@@ -291,7 +406,7 @@ end
 -- The category the game's current results are for (their first's), or nil when there are none.
 function Finder.ResultsCategory()
     local ok, _, results = pcall(C_LFGList.GetSearchResults)
-    if not ok or type(results) ~= "table" then return nil end
+    if not ok or not Readable(results) then return nil end
     local id = Safe(results[1])
     local fine, info = id and pcall(C_LFGList.GetSearchResultInfo, id)
     if not fine or not Readable(info) or not Readable(info.activityIDs) then return nil end
@@ -334,24 +449,24 @@ end
 -- The category a group's listed in (its first activity's), or nil.
 function Finder.CategoryOf(entry)
     local activity = FirstActivity(entry)
-    return activity and activity.categoryID
+    return activity and Safe(activity.categoryID)
 end
 
 local function CategoryName(id)
     local ok, info = pcall(C_LFGList.GetLfgCategoryInfo, id)
-    return ok and type(info) == "table" and info.name or ("Category " .. id)
+    return ok and Readable(info) and Safe(info.name) or ("Category " .. id)
 end
 
 -- The categories to search, the one Blizzard's group finder has picked first: { { id, name } }.
 function Finder.Categories()
     local categories = {}
     local ok, available = pcall(C_LFGList.GetAvailableCategories)
-    if not ok or type(available) ~= "table" then return categories end
+    if not ok or not Readable(available) then return categories end
     local picked
     pcall(function() picked = LFGBrowseFrame.CategoryDropdown:GetValue() end)
     for _, id in ipairs(available) do
         local fine, activities = pcall(C_LFGList.GetAvailableActivities, id)
-        if fine and type(activities) == "table" and #activities > 0 then
+        if fine and Readable(activities) and #activities > 0 then
             local category = { id = id, name = CategoryName(id) }
             if id == picked then table.insert(categories, 1, category) else categories[#categories + 1] = category end
         end
@@ -363,6 +478,6 @@ end
 -- game restricts C_LFGList.Search, so the panel's button runs it.
 function Finder.Search(categoryID)
     local ok, activities = pcall(C_LFGList.GetAvailableActivities, categoryID)
-    if not ok or type(activities) ~= "table" then return false end
+    if not ok or not Readable(activities) then return false end
     return (pcall(C_LFGList.Search, categoryID, 0, 0, nil, false, nil, activities))
 end

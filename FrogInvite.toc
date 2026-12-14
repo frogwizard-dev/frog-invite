@@ -1,14 +1,17 @@
 ## Interface: 16001, 120000, 120001, 120005, 120007, 120100
 ## Title: FrogInvite
 ## Category: Frog Wizard
-## Notes: When someone invites you to a group, shows their group finder listing beside the invite: what they've listed it as, its comment and who's in it already. Also adds each leader's zone to the group finder's listings.
-## Version: 0.2.0
+## Notes: When someone invites you to a group, shows their group finder listing beside the invite: what they've listed it as, its comment and who's in it already, even from another layer when it can. Also adds each leader's zone to the group finder's listings.
+## Version: 0.3.0
 ## SavedVariables: FrogInviteDB
 ## IconTexture: Interface\Icons\INV_Letter_15
 
 Libs\FrogLib\FrogLib.xml
 Finder.lua
 Who.lua
+Ads.lua
+Comm.lua
 Browse.lua
 Panel.lua
 Core.lua
+Load.lua

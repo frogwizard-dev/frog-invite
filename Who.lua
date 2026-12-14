@@ -25,7 +25,10 @@ end
 local function Row(index)
     if C_FriendList and C_FriendList.GetWhoInfo then
         local ok, info = pcall(C_FriendList.GetWhoInfo, index)
-        if not ok or type(info) ~= "table" then return nil end
+        -- (a table the game hides throws when indexed)
+        if not ok or type(info) ~= "table" or issecret(info) or (canaccesstable and not canaccesstable(info)) then
+            return nil
+        end
         return {
             name = Safe(info.fullName), guild = Safe(info.fullGuildName), level = Safe(info.level),
             race = Safe(info.raceStr), className = Safe(info.classStr), class = Safe(info.filename),
@@ -41,10 +44,9 @@ local function Row(index)
     end
 end
 
--- `name` in the who list the game holds now, or nil.
+-- `name` in the who list the game holds now (not a namesake with another surname), or nil.
 function Who.Find(name)
-    local key = ns.Finder.Key(name)
-    if not key then return nil end
+    if not ns.Finder.Key(name) then return nil end
     local count = 0
     if C_FriendList and C_FriendList.GetNumWhoResults then
         local ok, results = pcall(C_FriendList.GetNumWhoResults)
@@ -55,18 +57,19 @@ function Who.Find(name)
     end
     for i = 1, math.min(tonumber(count) or 0, 50) do
         local row = Row(i)
-        if row and ns.Finder.Key(row.name) == key then return row end
+        if row and ns.Finder.Same(row.name, name) then return row end
     end
 end
 
 -- Sends the /who (only from a click). True when the game took it. An exact name (WHO_TAG_EXACT, as the game's own
--- name-click /who), so a short name can't be lost among longer ones; the answer goes to the who list rather than
--- chat (SetWhoToUi) until Who.Done, so WHO_LIST_UPDATE always comes and nothing is printed.
+-- name-click /who) with its Forever surname ("First-Surname", as Blizzard writes it there), so a short name can't be
+-- lost among longer ones nor a namesake answer; the answer goes to the who list rather than chat (SetWhoToUi) until
+-- Who.Done, so WHO_LIST_UPDATE always comes and nothing is printed.
 local toUi = false
 function Who.Send(name)
-    local base = type(name) == "string" and not issecret(name) and name:match("^[^%- ]+")
-    if not base or base == "" then return false end
-    local filter = WHO_TAG_EXACT and (WHO_TAG_EXACT .. base) or ('n-"' .. base .. '"')
+    local target = ns.Finder.Target(name)
+    if not target then return false end
+    local filter = WHO_TAG_EXACT and (WHO_TAG_EXACT .. target) or ('n-"' .. (target:match("^[^%-]+") or target) .. '"')
     if C_FriendList and C_FriendList.SetWhoToUi then
         pcall(C_FriendList.SetWhoToUi, true)
         toUi = true

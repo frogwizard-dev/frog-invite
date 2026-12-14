@@ -30,7 +30,7 @@ end
 -- Sized from where things are, so it needs the row laid out: false when it isn't yet.
 local function Update(row)
     local zone = zones[row]
-    local area = ns.db and ns.db.zones and row.resultID and ns.Finder.LeaderZone(row.resultID)
+    local area = ns.on and ns.db.zones and row.resultID and ns.Finder.LeaderZone(row.resultID)
     if not area then
         if zone then zone:Hide() end
         return true
@@ -88,9 +88,11 @@ end
 function Browse.Start()
     local loaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
     if loaded and loaded("Blizzard_GroupFinder_VanillaStyle") then Hook() end
+    Browse.Toggled() -- (started again in the same session: the rows drawn while it was off)
 end
 
--- Turned off or on: the rows already drawn follow now.
+-- The setting turned off or on, or the whole of it (ns.on; the hook stays, drawing nothing): the rows already drawn
+-- follow now.
 function Browse.Toggled()
     for row in pairs(rows) do
         if row:IsShown() then Refresh(row) elseif zones[row] then zones[row]:Hide() end

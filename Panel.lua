@@ -2,8 +2,9 @@ local _, ns = ...
 
 -- The panel under the invite popup, minimal dark like FrogUI: a banner (the dungeon's or category's
 -- art, what the group's listed for, who invited you, a group type badge), the listing's details,
--- comment and a row per member and open slot; or, not in the finder, what /who says about them;
--- and at the bottom where that came from, with the buttons that search again and ask /who.
+-- comment and a row per member and open slot; or, not in the finder, what /who says about them and
+-- their last chat channel line; and at the bottom where that came from, with the buttons that search
+-- again and ask /who.
 
 local Panel = {}
 ns.Panel = Panel
@@ -163,6 +164,13 @@ function Panel:Build()
     frame.comment = Text(frame)
     frame.comment:SetTextColor(0.9, 0.88, 0.78)
     frame.comment:SetWordWrap(true)
+    -- A comment the game hands over as a secret goes on a font string of its own: a secret sticks to the font string
+    -- it's set on (its height turns secret too, for good), so this one's height is fixed, three lines.
+    frame.secret = Text(frame)
+    frame.secret:SetTextColor(0.9, 0.88, 0.78)
+    frame.secret:SetWordWrap(true)
+    frame.secret:SetWidth(WIDTH - 2 * PAD - 8)
+    frame.secret:SetHeight(40)
     frame.rows = {}
     frame.more = Text(frame)
     frame.more:SetTextColor(0.45, 0.45, 0.45)
@@ -187,7 +195,8 @@ function Panel:Build()
         if self.test then return end
         local dialog = self.dialog
         if not dialog then
-            local found = self.inviter and Panel.FindPopup(self.inviter)
+            -- Looked for during the first few seconds only (it's a walk over UIParent's children).
+            local found = self.age < 5 and self.inviter and Panel.FindPopup(self.inviter)
             if found then
                 self.dialog = found
                 Panel.Place(self, found)
@@ -277,6 +286,12 @@ local function Ago(seconds)
     if seconds < 60 then return "listed just now" end
     if seconds < 3600 then return ("listed %dm ago"):format(seconds / 60) end
     return ("listed %dh %dm ago"):format(seconds / 3600, (seconds % 3600) / 60)
+end
+
+-- When a chat line was said, for the line's label (lines are kept a quarter of an hour).
+local function SaidAgo(seconds)
+    if seconds < 60 then return "a moment ago" end
+    return ("%dm ago"):format(seconds / 60)
 end
 
 ------------------------------------------------------------------------------
@@ -378,8 +393,9 @@ local function SetBannerArt(texture, entry)
     texture:SetAlpha(0.6)
 end
 
--- view: { inviter, entry, live, status, button (its label, or nil to hide it), busy,
---   who ({ level, race, className, class, guild, area }), whoNote, whoButton, whoBusy }
+-- view: { invite (a token, new for each invite), inviter, entry, live, status, button (its label, or nil to hide
+--   it), busy, who ({ level, race, className, class, guild, area }), whoNote, whoButton, whoBusy,
+--   adText, adChannel, adAgo (their last chat channel line, its channel and seconds since) }
 local RELATION = { friend = "  |cff7fd07f(friend)|r", guild = "  |cff7fd07f(guild)|r", ignored = "  |cffff6060(ignored)|r" }
 
 -- Beside the invite popup, on whichever side has room: Blizzard stacks further popups (a summon, a ready check)
@@ -440,8 +456,21 @@ function Panel:Show(view)
         text:SetWidth(WIDTH - 2 * PAD - (x or 0))
         Put(text, text:GetStringHeight(), gap, x)
     end
+    -- A quote with a gold bar beside it: the listing's comment (frame.secret for a secret one: the rest cut off), or
+    -- their chat line.
+    local function PutQuote(text)
+        local top = y
+        if text == frame.secret then Put(text, 40, 8, 8) else PutText(text, 8, 8) end
+        frame.quote:ClearAllPoints()
+        frame.quote:SetPoint("TOPLEFT", PAD, top + 1)
+        frame.quote:SetPoint("BOTTOMLEFT", text, "BOTTOMLEFT", -8, -1)
+        frame.quote:Show()
+    end
 
     for _, row in ipairs(frame.rows) do row:Hide() end
+    frame.comment:Hide()
+    frame.secret:Hide()
+    frame.quote:Hide()
     frame.more:Hide()
     if entry then
         -- Details.
@@ -484,16 +513,9 @@ function Panel:Show(view)
         local comment = entry.comment
         if comment == nil and FrogLib.issecret(entry.commentRaw) then comment = entry.commentRaw end
         if comment ~= nil and (FrogLib.issecret(comment) or comment ~= "") then
-            pcall(frame.comment.SetText, frame.comment, comment)
-            local top = y
-            PutText(frame.comment, 8, 8)
-            frame.quote:ClearAllPoints()
-            frame.quote:SetPoint("TOPLEFT", PAD, top + 1)
-            frame.quote:SetPoint("BOTTOMLEFT", frame.comment, "BOTTOMLEFT", -8, -1)
-            frame.quote:Show()
-        else
-            frame.comment:Hide()
-            frame.quote:Hide()
+            local text = FrogLib.issecret(comment) and frame.secret or frame.comment
+            pcall(text.SetText, text, comment)
+            PutQuote(text)
         end
         -- The members, the leader first, then the open slots.
         local members = {}
@@ -534,8 +556,11 @@ function Panel:Show(view)
             frame.meta:Hide()
         end
         frame.also:Hide()
-        frame.comment:Hide()
-        frame.quote:Hide()
+        -- What they said last in a chat channel (channels reach every layer): often what the group's for.
+        if view.adText then
+            frame.comment:SetText(("|cff8a8a8a%s, %s:|r %s"):format(view.adChannel, SaidAgo(view.adAgo), view.adText))
+            PutQuote(frame.comment)
+        end
     end
 
     -- The footer.
@@ -561,8 +586,8 @@ function Panel:Show(view)
     frame:SetScale(ns.db and ns.db.scale or 1)
     local dialog
     if not view.test then dialog = (frame.dialog and frame.dialog:IsShown()) and frame.dialog or FindPopup(name) end
-    if not frame:IsShown() then frame.age = 0 end
-    frame.dialog, frame.test, frame.inviter = dialog, view.test, name
+    if not frame:IsShown() or frame.invite ~= view.invite then frame.age = 0 end -- (a new invite: its popup looked for)
+    frame.dialog, frame.test, frame.inviter, frame.invite = dialog, view.test, name, view.invite
     if dialog then
         Panel.Place(frame, dialog)
     else
